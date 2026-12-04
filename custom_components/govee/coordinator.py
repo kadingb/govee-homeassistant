@@ -62,6 +62,7 @@ except ImportError:  # pragma: no cover — HA installs without Bluetooth
     GoveeBLEDevice = None  # type: ignore[assignment,misc]
 
 from .ble_advertisement import BleAdvertisementHandler
+from .ble_advertisement import ble_address_present as _ble_address_present
 from .ble_advertisement import sku_from_ble_name as _sku_from_ble_name  # noqa: F401
 from .api.mqtt_control import color_legacy_followup, command_to_mqtt
 from .api.lan import (
@@ -250,6 +251,10 @@ from .repairs import (
 IOT_RELOGIN_MAX_INTERVAL = 21600
 
 _LOGGER = logging.getLogger(__name__)
+
+# SKUs whose BLE advertisement never changes, so HA stops calling back while the
+# device is still in range. For these, scanner presence (not callback age) gates BLE.
+_BLE_PRESENCE_SKUS: Final = frozenset({"H6604"})
 
 # Toggle instance -> ``33 30`` zone byte for PTREAL_LIGHT_ZONE_SKUS (issue #223).
 _PTREAL_LIGHT_ZONES: Final = {
@@ -1051,15 +1056,35 @@ class GoveeCoordinator(DataUpdateCoordinator[dict[str, GoveeDeviceState]]):
             client_configured=self._mqtt_client is not None,
         )
 
+    def _ble_address_present(self, device_id: str) -> bool:
+        """Return True if HA's Bluetooth manager still sees this device's address.
+
+        Home Assistant only dispatches advertisement callbacks when the data
+        changes. A device whose advertisement never changes (H6604) is still
+        heard by the scanners, but would look stale to a callback timestamp.
+        """
+        client = self._ble_devices.get(device_id)
+        if client is None:
+            return False
+        device = self._devices.get(device_id)
+        if device is None or device.sku not in _BLE_PRESENCE_SKUS:
+            return False
+        return _ble_address_present(self.hass, client.address)
+
     def _refresh_ble_staleness(self) -> None:
-        """Mark BLE unavailable for devices whose last advertisement is stale."""
+        """Mark BLE unavailable for devices whose last advertisement is stale.
+
+        Devices still present in HA's Bluetooth manager are treated like a live
+        GATT link: never aged out merely because their unchanged adverts did not
+        reach our change-only callback.
+        """
         self._transport.refresh_ble_staleness(
             self._devices,
             set(self._ble_devices.keys()),
             {
                 did
                 for did, client in self._ble_devices.items()
-                if client.supports_readback is True and client.is_connected is True
+                if (client.supports_readback is True and client.is_connected is True) or self._ble_address_present(did)
             },
         )
 
@@ -6649,6 +6674,8 @@ class GoveeCoordinator(DataUpdateCoordinator[dict[str, GoveeDeviceState]]):
         if health is not None and health.last_failure_reason == "stale_advertisement":
             client = self._ble_devices.get(device_id)
             if client is not None and client.supports_readback is True and client.is_connected is True:
+                return True
+            if self._ble_address_present(device_id):
                 return True
         return health is not None and health.is_available
 

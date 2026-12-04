@@ -162,3 +162,66 @@ def test_h6604_advertisement_enrolls_with_v1_sku() -> None:
         BleAdvertisementHandler(coord).handle_advertisement(info)
     factory.assert_called_once_with(info.device, segmented=False, legacy_uart=False, sku="H6604")
     assert device_id in coord._ble_devices
+
+
+async def test_video_uses_ble_when_unchanged_adverts_aged_out_but_address_present() -> None:
+    """H6604 adverts never change, so HA stops calling back; presence keeps BLE writable."""
+    from datetime import datetime, timedelta, timezone
+
+    from tests.test_cov_coordinator_control import DEV, _add, _coordinator, _device
+
+    coord = _coordinator()
+    state = _add(coord, _device(sku="H6604"))
+    state.online = False  # Matter-paired: the cloud reports the box offline
+    ble = MagicMock(spec=GoveeBLEDevice)
+    ble.address = "DF:81:A0:5F:7C:B9"
+    ble.supports_readback = False
+    ble.is_connected = False
+    ble.set_video_mode = AsyncMock()
+    coord._ble_devices[DEV] = ble
+    coord._record_transport_success(DEV, "ble")
+    health = coord._transport._health[DEV]["ble"]
+    health.last_success_ts = datetime.now(timezone.utc) - timedelta(hours=2)
+
+    with patch("custom_components.govee.coordinator._ble_address_present", return_value=False):
+        coord._refresh_ble_staleness()
+        assert health.last_failure_reason == "stale_advertisement"
+        assert coord._ble_write_eligible(DEV) is False
+
+    with patch("custom_components.govee.coordinator._ble_address_present", return_value=True) as present:
+        assert coord._ble_write_eligible(DEV) is True
+        coord._refresh_ble_staleness()
+        assert health.is_available is True
+        assert health.last_failure_reason is None
+        assert await coord.async_send_dreamview(DEV, True)
+        present.assert_called_with(coord.hass, "DF:81:A0:5F:7C:B9")
+    ble.set_video_mode.assert_awaited_once()
+    cast(AsyncMock, coord._api_client.control_device).assert_not_awaited()
+
+
+def test_ble_address_present_asks_ha_bluetooth_manager() -> None:
+    """The helper delegates to HA's connectable presence check."""
+    from custom_components.govee import ble_advertisement
+
+    bt = MagicMock()
+    bt.async_address_present.return_value = True
+    with (
+        patch.object(ble_advertisement, "bt_component", bt, create=True),
+        patch.object(ble_advertisement, "HAS_BLUETOOTH", True),
+    ):
+        assert ble_advertisement.ble_address_present("hass", "AA:BB") is True
+    bt.async_address_present.assert_called_once_with("hass", "AA:BB", connectable=True)
+
+
+def test_presence_override_is_h6604_only() -> None:
+    """Other SKUs keep callback-age staleness even if the scanner still hears them."""
+    from tests.test_cov_coordinator_control import DEV, _add, _coordinator, _device
+
+    coord = _coordinator()
+    _add(coord, _device(sku="H6199"))
+    ble = MagicMock(spec=GoveeBLEDevice)
+    ble.address = "AA:BB:CC:DD:EE:FF"
+    coord._ble_devices[DEV] = ble
+    with patch("custom_components.govee.coordinator._ble_address_present", return_value=True) as present:
+        assert coord._ble_address_present(DEV) is False
+    present.assert_not_called()

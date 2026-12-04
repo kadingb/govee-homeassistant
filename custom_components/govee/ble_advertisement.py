@@ -45,6 +45,21 @@ _LOGGER = logging.getLogger(__name__)
 _BLE_NAME_PREFIXES = ("Govee_*", "ihoment_*", "GBK_*")
 
 
+def ble_address_present(hass: Any, address: str) -> bool:
+    """Return True if HA's Bluetooth manager still hears this address.
+
+    HA only dispatches advertisement callbacks when the data changes, so a
+    device with a constant advertisement (H6604) stops producing callbacks
+    while it is still in range.
+    """
+    if not HAS_BLUETOOTH:
+        return False
+    try:
+        return bool(bt_component.async_address_present(hass, address, connectable=True))
+    except Exception:  # pragma: no cover - defensive: Bluetooth not set up
+        return False
+
+
 def sku_from_ble_name(name: str | None) -> str | None:
     """Extract SKU from a BLE advertising name like ``Govee_H6072_754B``.
 

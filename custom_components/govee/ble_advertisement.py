@@ -274,6 +274,7 @@ class BleAdvertisementHandler:
                 service_info.device,
                 segmented=ble_sku in SEGMENTED_MODELS,
                 legacy_uart=ble_sku == "H6104",
+                sku=ble_sku,
             )
             changed = True
             if ble_sku == "H6104":

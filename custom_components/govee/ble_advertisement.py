@@ -45,6 +45,26 @@ _LOGGER = logging.getLogger(__name__)
 _BLE_NAME_PREFIXES = ("Govee_*", "ihoment_*", "GBK_*")
 
 
+def parse_ble_only_devices(raw: str) -> list[str]:
+    """Parse the Bluetooth-only devices option into normalised device IDs.
+
+    Each comma-separated entry is a Govee device ID (8 octets) or a BLE MAC
+    (6 octets). Raises ValueError on a malformed entry so the options form can
+    reject it instead of silently ignoring it.
+    """
+    ids: list[str] = []
+    for entry in raw.split(","):
+        value = entry.strip().upper()
+        if not value:
+            continue
+        parts = value.split(":")
+        if len(parts) not in (6, 8) or any(len(p) != 2 or any(c not in "0123456789ABCDEF" for c in p) for p in parts):
+            raise ValueError(f"Not a BLE MAC or Govee device ID: {entry.strip()}")
+        if value not in ids:
+            ids.append(value)
+    return ids
+
+
 def ble_address_present(hass: Any, address: str) -> bool:
     """Return True if HA's Bluetooth manager still hears this address.
 

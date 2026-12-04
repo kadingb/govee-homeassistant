@@ -3,11 +3,14 @@
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 from bleak.backends.device import BLEDevice
 
 from custom_components.govee.api.ble import BLE_COMMAND_SUPPORTED_MODELS, GoveeBLEDevice
 from custom_components.govee.api.ble_crypto_v1 import GoveeBLEV1Session
 from custom_components.govee.api.ble_packet import build_dreamview_packet
+from custom_components.govee.const import CONF_BLE_ONLY_DEVICES
 
 
 async def test_h6604_routes_v1_and_reuses_link() -> None:
@@ -225,3 +228,86 @@ def test_presence_override_is_h6604_only() -> None:
     with patch("custom_components.govee.coordinator._ble_address_present", return_value=True) as present:
         assert coord._ble_address_present(DEV) is False
     present.assert_not_called()
+
+
+BOX_ID = "53:D5:DF:81:A0:5F:7C:B9"
+BOX_MAC = "DF:81:A0:5F:7C:B9"
+
+
+def test_parse_ble_only_devices() -> None:
+    """IDs and MACs are normalised and de-duplicated; blanks are ignored."""
+    from custom_components.govee.ble_advertisement import parse_ble_only_devices
+
+    assert parse_ble_only_devices("") == []
+    raw = f" {BOX_ID.lower()} , ,{BOX_MAC},{BOX_ID}"
+    assert parse_ble_only_devices(raw) == [BOX_ID, BOX_MAC]
+    for bad in ("DF:81:A0:5F:7C", "ZZ:81:A0:5F:7C:B9", "DF81A05F7CB9", "DF:81:A0:5F:7C:B9:00"):
+        with pytest.raises(ValueError):
+            parse_ble_only_devices(bad)
+
+
+def test_ble_only_device_is_added_without_cloud() -> None:
+    """A configured box the cloud does not list becomes a BLE-only H6604."""
+    from tests.test_cov_coordinator_control import _coordinator
+
+    coord = _coordinator(options={CONF_BLE_ONLY_DEVICES: BOX_ID})
+    coord._add_ble_only_devices()
+    device = coord._devices[BOX_ID]
+    assert device.sku == "H6604"
+    assert device.name == "Govee H6604 7CB9"
+    assert device.supports_dreamview
+    assert device.supports_power
+    assert BOX_ID in coord._ble_only_ids
+    assert coord._states[BOX_ID].online is False
+
+
+def test_ble_only_device_defers_to_cloud_device_with_same_mac() -> None:
+    """No duplicate when the cloud already lists the same radio."""
+    from tests.test_cov_coordinator_control import _add, _coordinator, _device
+
+    coord = _coordinator(options={CONF_BLE_ONLY_DEVICES: BOX_MAC})
+    _add(coord, _device(BOX_ID, sku="H6604"))
+    coord._add_ble_only_devices()
+    assert BOX_MAC not in coord._devices
+    assert coord._ble_only_ids == set()
+
+
+def test_invalid_ble_only_option_is_ignored() -> None:
+    """A bad stored value adds nothing rather than failing setup."""
+    from tests.test_cov_coordinator_control import _coordinator
+
+    coord = _coordinator(options={CONF_BLE_ONLY_DEVICES: "not-a-mac"})
+    coord._add_ble_only_devices()
+    assert coord._devices == {}
+
+
+async def test_ble_only_device_skips_cloud_poll() -> None:
+    """The Developer API does not know the device, so it is never polled."""
+    from tests.test_cov_coordinator_control import _coordinator
+
+    coord = _coordinator(options={CONF_BLE_ONLY_DEVICES: BOX_ID})
+    coord._add_ble_only_devices()
+    coord._api_client.get_device_state = AsyncMock()
+    state = await coord._fetch_device_state(BOX_ID, coord._devices[BOX_ID])
+    assert state is coord._states[BOX_ID]
+    coord._api_client.get_device_state.assert_not_awaited()
+
+
+async def test_ble_only_box_returns_to_video_over_ble() -> None:
+    """End to end: a BLE-only box heard by HA sends video mode with no cloud call."""
+    from tests.test_cov_coordinator_control import _coordinator
+
+    coord = _coordinator(options={CONF_BLE_ONLY_DEVICES: BOX_ID})
+    coord._add_ble_only_devices()
+    ble = MagicMock(spec=GoveeBLEDevice)
+    ble.address = BOX_MAC
+    ble.supports_readback = False
+    ble.is_connected = False
+    ble.set_video_mode = AsyncMock()
+    coord._ble_devices[BOX_ID] = ble
+    coord._record_transport_success(BOX_ID, "ble")
+    assert coord.device_reachable(BOX_ID)
+    with patch("custom_components.govee.coordinator._ble_address_present", return_value=True):
+        assert await coord.async_send_dreamview(BOX_ID, True)
+    ble.set_video_mode.assert_awaited_once()
+    cast(AsyncMock, coord._api_client.control_device).assert_not_awaited()

@@ -62,7 +62,9 @@ except ImportError:  # pragma: no cover — HA installs without Bluetooth
     GoveeBLEDevice = None  # type: ignore[assignment,misc]
 
 from .ble_advertisement import BleAdvertisementHandler
+from .ble_advertisement import ble_address_from_device_id as _ble_address_from_device_id
 from .ble_advertisement import ble_address_present as _ble_address_present
+from .ble_advertisement import parse_ble_only_devices
 from .ble_advertisement import sku_from_ble_name as _sku_from_ble_name  # noqa: F401
 from .api.mqtt_control import color_legacy_followup, command_to_mqtt
 from .api.lan import (
@@ -82,6 +84,8 @@ from .api.lan_client import (
 from .api.lan_control import command_to_lan, lan_brightness_to_device
 from .brightness import normalize_reported_brightness
 from .const import (
+    BLE_ONLY_SKUS,
+    CONF_BLE_ONLY_DEVICES,
     CONF_ENABLE_ONE_CLICKS,
     DEFAULT_ENABLE_ONE_CLICKS,
     ACCOUNT_LOGIN_RETRY_INTERVAL,
@@ -678,6 +682,9 @@ class GoveeCoordinator(DataUpdateCoordinator[dict[str, GoveeDeviceState]]):
         # owned by the BFF poll, not /device/state. Tracked here so
         # _fetch_device_state skips the (futile) developer poll for them.
         self._bff_thermometer_ids: set[str] = set()
+        # Devices added from CONF_BLE_ONLY_DEVICES: absent from the Developer
+        # API, controlled over Bluetooth only, never polled over the cloud.
+        self._ble_only_ids: set[str] = set()
         # Developer-API devices the BFF also lists but has no reading for yet
         # (issue #151). They stay on the Developer poll — claiming them would
         # leave the sensor permanently unknown — and are promoted into
@@ -2074,6 +2081,8 @@ class GoveeCoordinator(DataUpdateCoordinator[dict[str, GoveeDeviceState]]):
                 self._enable_groups,
             )
 
+            self._add_ble_only_devices()
+
             # Clean up scene caches for devices no longer discovered
             self._scene_cache.cleanup_stale(set(self._devices))
 
@@ -2085,6 +2094,33 @@ class GoveeCoordinator(DataUpdateCoordinator[dict[str, GoveeDeviceState]]):
             raise ConfigEntryAuthFailed("Invalid API key") from err
         except GoveeApiError as err:
             raise UpdateFailed(f"Failed to discover devices: {err}") from err
+
+    def _add_ble_only_devices(self) -> None:
+        """Add the Bluetooth-only devices configured in the options.
+
+        A device the cloud already lists (same BLE MAC) is left to the cloud
+        entry, so configuring it here never creates a duplicate.
+        """
+        raw = self._config_entry.options.get(CONF_BLE_ONLY_DEVICES, "")
+        try:
+            device_ids = parse_ble_only_devices(raw)
+        except ValueError as err:
+            _LOGGER.warning("Ignoring Bluetooth-only devices option: %s", err)
+            return
+        cloud_macs = {_ble_address_from_device_id(did) for did in self._devices}
+        sku = next(iter(BLE_ONLY_SKUS))
+        for device_id in device_ids:
+            mac = _ble_address_from_device_id(device_id)
+            if mac in cloud_macs:
+                _LOGGER.debug("Bluetooth-only device %s is listed by the cloud; using the cloud device", device_id)
+                continue
+            suffix = (mac or device_id).replace(":", "")[-4:]
+            self._devices[device_id] = GoveeDevice.synthetic_ble_only(device_id, sku, f"Govee {sku} {suffix}")
+            # Reachability comes from BLE advertisements, not the cloud flag.
+            self._states[device_id] = dataclasses.replace(GoveeDeviceState.create_empty(device_id), online=False)
+            self._ensure_transport_health(device_id)
+            self._ble_only_ids.add(device_id)
+            _LOGGER.info("Added Bluetooth-only %s device %s", sku, device_id)
 
     async def _async_maybe_rediscover_devices(self) -> None:
         """Re-check the account device list and reload when new devices appear.
@@ -5294,6 +5330,11 @@ class GoveeCoordinator(DataUpdateCoordinator[dict[str, GoveeDeviceState]]):
         # API, so /device/state would 400/return empty and clobber the
         # BFF-managed reading. State is owned by _refresh_bff_thermometers (#86).
         if device_id in self._bff_thermometer_ids:
+            self._mark_cached_result(device_id)
+            return self._states.get(device_id) or GoveeDeviceState.create_empty(device_id)
+
+        # Bluetooth-only devices are not on the Developer API; a poll would only fail.
+        if device_id in self._ble_only_ids:
             self._mark_cached_result(device_id)
             return self._states.get(device_id) or GoveeDeviceState.create_empty(device_id)
 

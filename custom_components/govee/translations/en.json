@@ -707,6 +707,16 @@
           "description": "Seconds between queries while repeating (at least 3)."
         }
       }
+    },
+    "ble_keep_connected": {
+      "name": "Keep Bluetooth connected",
+      "description": "Opens the direct Bluetooth link to a device, or keeps it open, without sending a command, so the next Bluetooth command skips the connect (several seconds). The link closes again 2 minutes after the last command or keep-connected call.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "The device to connect to. Accepts a Home Assistant device or a Govee device ID."
+        }
+      }
     }
   },
   "exceptions": {
@@ -772,6 +782,9 @@
     },
     "invalid_tv_sensitivity": {
       "message": "TV sensitivity must be a whole number from 0 to 100."
+    },
+    "ble_keep_connected_failed": {
+      "message": "Could not open a Bluetooth link to {device}: it has no direct Bluetooth transport, or the connection failed."
     }
   },
   "issues": {

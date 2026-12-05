@@ -1560,6 +1560,41 @@ class TestBleAdvertisementHandling:
         assert new_state.online is True
 
 
+class TestBleKeepConnected:
+    """Test async_ble_keep_connected."""
+
+    def _coord(self):
+        from custom_components.govee.coordinator import GoveeCoordinator
+
+        coord = object.__new__(GoveeCoordinator)
+        coord._ble_devices = {}
+        coord._transport = TransportHealthTracker()
+        return coord
+
+    @pytest.mark.asyncio
+    async def test_no_ble_device(self):
+        assert await self._coord().async_ble_keep_connected("AA:BB:CC:DD:EE:FF:00:11") is False
+
+    @pytest.mark.asyncio
+    async def test_success(self):
+        coord = self._coord()
+        ble = MagicMock()
+        ble.async_keep_connected = AsyncMock()
+        coord._ble_devices["AA:BB:CC:DD:EE:FF:00:11"] = ble
+        assert await coord.async_ble_keep_connected("AA:BB:CC:DD:EE:FF:00:11") is True
+        ble.async_keep_connected.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_failure_is_recorded_not_raised(self):
+        coord = self._coord()
+        ble = MagicMock()
+        ble.async_keep_connected = AsyncMock(side_effect=TimeoutError("connect timed out"))
+        coord._ble_devices["AA:BB:CC:DD:EE:FF:00:11"] = ble
+        coord._record_transport_failure = MagicMock()
+        assert await coord.async_ble_keep_connected("AA:BB:CC:DD:EE:FF:00:11") is False
+        coord._record_transport_failure.assert_called_once_with("AA:BB:CC:DD:EE:FF:00:11", "ble", "connect timed out")
+
+
 class TestTryBleCommand:
     """Test the _try_ble_command method."""
 

@@ -688,6 +688,36 @@ class TestLegacyIdleDisconnect:
         await device.stop()
 
 
+class TestKeepConnected:
+    @pytest.mark.asyncio
+    async def test_connects_without_writing_and_rearms_the_timer(self):
+        device = GoveeBLEDevice(_make_ble_device(), legacy_uart=True)
+        client = MagicMock(is_connected=True)
+        client.write_gatt_char = AsyncMock()
+        client.disconnect = AsyncMock()
+        device._idle_disconnected = True
+        with (
+            patch.object(device, "_ensure_connected", AsyncMock(return_value=client)) as ensure,
+            patch.object(asyncio.get_running_loop(), "call_later") as later,
+        ):
+            await device.async_keep_connected()
+            ensure.assert_awaited_once()
+            assert later.call_args.args[0] == DISCONNECT_DELAY
+        client.write_gatt_char.assert_not_awaited()
+        assert device.idle_disconnected is False
+
+    @pytest.mark.asyncio
+    async def test_failed_connect_raises_and_still_rearms(self):
+        device = GoveeBLEDevice(_make_ble_device(), legacy_uart=True)
+        with (
+            patch.object(device, "_ensure_connected", AsyncMock(side_effect=BleakError("no slot"))),
+            patch.object(asyncio.get_running_loop(), "call_later") as later,
+        ):
+            with pytest.raises(BleakError, match="no slot"):
+                await device.async_keep_connected()
+            later.assert_called_once()
+
+
 class TestLegacyUartTransport:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("mode", [0, 1, 2, 3])

@@ -1563,35 +1563,43 @@ class TestBleAdvertisementHandling:
 class TestBleKeepConnected:
     """Test async_ble_keep_connected."""
 
-    def _coord(self):
+    def _coord(self, side_effect=None):
         from custom_components.govee.coordinator import GoveeCoordinator
 
         coord = object.__new__(GoveeCoordinator)
         coord._ble_devices = {}
         coord._transport = TransportHealthTracker()
-        return coord
+        coord._record_transport_failure = MagicMock()
+        ble = MagicMock()
+        ble.async_keep_connected = AsyncMock(side_effect=side_effect)
+        return coord, ble
 
     @pytest.mark.asyncio
     async def test_no_ble_device(self):
-        assert await self._coord().async_ble_keep_connected("AA:BB:CC:DD:EE:FF:00:11") is False
+        coord, _ = self._coord()
+        assert await coord.async_ble_keep_connected("AA:BB:CC:DD:EE:FF:00:11") == "no_ble"
 
     @pytest.mark.asyncio
-    async def test_success(self):
-        coord = self._coord()
-        ble = MagicMock()
-        ble.async_keep_connected = AsyncMock()
+    async def test_success_passes_duration(self):
+        coord, ble = self._coord()
         coord._ble_devices["AA:BB:CC:DD:EE:FF:00:11"] = ble
-        assert await coord.async_ble_keep_connected("AA:BB:CC:DD:EE:FF:00:11") is True
-        ble.async_keep_connected.assert_awaited_once()
+        assert await coord.async_ble_keep_connected("AA:BB:CC:DD:EE:FF:00:11", 300) == "ok"
+        ble.async_keep_connected.assert_awaited_once_with(300)
+
+    @pytest.mark.asyncio
+    async def test_cooldown_is_not_a_transport_failure(self):
+        from custom_components.govee.api.ble import KeepConnectedCooldownError
+
+        coord, ble = self._coord(KeepConnectedCooldownError(120))
+        coord._ble_devices["AA:BB:CC:DD:EE:FF:00:11"] = ble
+        assert await coord.async_ble_keep_connected("AA:BB:CC:DD:EE:FF:00:11") == "cooldown"
+        coord._record_transport_failure.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_failure_is_recorded_not_raised(self):
-        coord = self._coord()
-        ble = MagicMock()
-        ble.async_keep_connected = AsyncMock(side_effect=TimeoutError("connect timed out"))
+        coord, ble = self._coord(TimeoutError("connect timed out"))
         coord._ble_devices["AA:BB:CC:DD:EE:FF:00:11"] = ble
-        coord._record_transport_failure = MagicMock()
-        assert await coord.async_ble_keep_connected("AA:BB:CC:DD:EE:FF:00:11") is False
+        assert await coord.async_ble_keep_connected("AA:BB:CC:DD:EE:FF:00:11") == "failed"
         coord._record_transport_failure.assert_called_once_with("AA:BB:CC:DD:EE:FF:00:11", "ble", "connect timed out")
 
 

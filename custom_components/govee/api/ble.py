@@ -612,6 +612,21 @@ class GoveeBLEDevice:
             finally:
                 self._reset_disconnect_timer()
 
+    async def async_keep_connected(self) -> None:
+        """Open the link (or keep it open) without sending a frame.
+
+        Re-arms the idle disconnect, so a caller that runs this more often
+        than ``DISCONNECT_DELAY`` keeps the encrypted session warm and the next
+        command skips the multi-second connect and handshake.
+        """
+        async with self._lock:
+            self._cancel_disconnect_timer()
+            self._idle_disconnected = False
+            try:
+                await self._ensure_connected()
+            finally:
+                self._reset_disconnect_timer()
+
     def _cancel_disconnect_timer(self) -> None:
         """Cancel a pending idle disconnect, if one is armed."""
         if self._disconnect_timer is not None:

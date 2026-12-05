@@ -6747,6 +6747,23 @@ class GoveeCoordinator(DataUpdateCoordinator[dict[str, GoveeDeviceState]]):
         self._ble_connect_backoff_until[device_id] = time.monotonic() + delay
         _LOGGER.debug("BLE backed off for %s for %.0f s after %d consecutive failures", device_id, delay, failures)
 
+    async def async_ble_keep_connected(self, device_id: str) -> bool:
+        """Open or keep the direct BLE link to ``device_id`` without sending a command.
+
+        Returns ``False`` when the device has no BLE transport or the connect
+        fails; nothing is written to the device either way.
+        """
+        ble_device = self._ble_devices.get(device_id)
+        if ble_device is None:
+            return False
+        try:
+            await ble_device.async_keep_connected()
+        except Exception as err:
+            _LOGGER.debug("BLE keep-connected failed for %s", device_id, exc_info=True)
+            self._record_transport_failure(device_id, "ble", str(err))
+            return False
+        return True
+
     async def _try_ble_command(self, device_id: str, command: DeviceCommand) -> bool:
         """Attempt to send a command via BLE. Returns True on success.
 

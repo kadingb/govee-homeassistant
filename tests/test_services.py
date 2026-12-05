@@ -12,12 +12,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import voluptuous as vol
 from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError, Unauthorized
 
 from custom_components.govee.models import RGBColor, SegmentColorCommand
 from custom_components.govee.services import (
     SERVICE_BLE_KEEP_CONNECTED,
+    SERVICE_BLE_KEEP_CONNECTED_SCHEMA,
     SERVICE_SEND_RAW_PTREAL,
     async_ble_keep_connected_handler,
     async_refresh_scenes_handler,
@@ -356,25 +358,39 @@ class TestBleKeepConnected:
             await async_ble_keep_connected_handler(MagicMock(), SimpleNamespace(data={"device_id": "nope"}))
 
     @pytest.mark.asyncio
-    async def test_success(self, monkeypatch):
+    async def test_success_passes_duration(self, monkeypatch):
         device_id = "AA:BB:CC:DD:EE:FF:00:11"
         coordinator = _make_coordinator(_make_device(0, device_id), device_id)
-        coordinator.async_ble_keep_connected = AsyncMock(return_value=True)
+        coordinator.async_ble_keep_connected = AsyncMock(return_value="ok")
         monkeypatch.setattr(LOOKUP, lambda hass, raw: (coordinator, device_id))
-        await async_ble_keep_connected_handler(MagicMock(), SimpleNamespace(data={"device_id": device_id}))
-        coordinator.async_ble_keep_connected.assert_awaited_once_with(device_id)
+        await async_ble_keep_connected_handler(
+            MagicMock(), SimpleNamespace(data={"device_id": device_id, "duration": 300})
+        )
+        coordinator.async_ble_keep_connected.assert_awaited_once_with(device_id, 300)
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("known", [True, False])
-    async def test_failure_raises(self, monkeypatch, known):
+    @pytest.mark.parametrize(
+        ("status", "known", "key"),
+        [
+            ("failed", True, "ble_keep_connected_failed"),
+            ("no_ble", False, "ble_keep_connected_failed"),
+            ("cooldown", True, "ble_keep_connected_cooldown"),
+        ],
+    )
+    async def test_refusals_raise(self, monkeypatch, status, known, key):
         device_id = "AA:BB:CC:DD:EE:FF:00:11"
         coordinator = _make_coordinator(_make_device(0, device_id) if known else None, device_id)
-        coordinator.async_ble_keep_connected = AsyncMock(return_value=False)
+        coordinator.async_ble_keep_connected = AsyncMock(return_value=status)
         monkeypatch.setattr(LOOKUP, lambda hass, raw: (coordinator, device_id))
         with pytest.raises(HomeAssistantError) as exc:
             await async_ble_keep_connected_handler(MagicMock(), SimpleNamespace(data={"device_id": device_id}))
-        assert exc.value.translation_key == "ble_keep_connected_failed"
+        assert exc.value.translation_key == key
         assert exc.value.translation_placeholders == {"device": "Strip" if known else device_id}
+
+    @pytest.mark.parametrize("duration", [0, 301])
+    def test_schema_bounds_duration(self, duration):
+        with pytest.raises(vol.Invalid):
+            SERVICE_BLE_KEEP_CONNECTED_SCHEMA({"device_id": "x", "duration": duration})
 
     def test_registered(self):
         hass = MagicMock()

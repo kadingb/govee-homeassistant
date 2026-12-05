@@ -79,7 +79,12 @@ SERVICE_REQUEST_STATUS_SCHEMA = vol.Schema(
     }
 )
 
-SERVICE_BLE_KEEP_CONNECTED_SCHEMA = vol.Schema({vol.Required(ATTR_DEVICE_ID): cv.string})
+SERVICE_BLE_KEEP_CONNECTED_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_DEVICE_ID): cv.string,
+        vol.Optional(ATTR_DURATION, default=120): vol.All(vol.Coerce(float), vol.Range(min=1, max=300)),
+    }
+)
 
 SERVICE_SET_SEGMENT_COLOR_SCHEMA = vol.Schema(
     {
@@ -308,20 +313,24 @@ async def async_request_status_handler(hass: HomeAssistant, call: ServiceCall) -
 async def async_ble_keep_connected_handler(hass: HomeAssistant, call: ServiceCall) -> None:
     """Handle ``govee.ble_keep_connected``.
 
-    Opens the direct BLE link to a device, or keeps it open, without sending a
-    command, so the next BLE command doesn't pay for the connect and handshake.
+    Opens the direct BLE link to a device, or keeps it open for ``duration``
+    seconds (1-300), without sending a command, so the next BLE command doesn't
+    pay for the connect and handshake. One hold lasts at most 5 minutes; after
+    that the device refuses holds for 5 minutes (see ``api.ble``).
     """
     found = _get_coordinator_for_device(hass, call.data[ATTR_DEVICE_ID])
     if found is None:
         raise _device_not_found(call.data[ATTR_DEVICE_ID])
     coordinator, device_id = found
-    if not await coordinator.async_ble_keep_connected(device_id):
-        device = coordinator.devices.get(device_id)
-        raise HomeAssistantError(
-            translation_domain=DOMAIN,
-            translation_key="ble_keep_connected_failed",
-            translation_placeholders={"device": device.name if device is not None else device_id},
-        )
+    status = await coordinator.async_ble_keep_connected(device_id, call.data.get(ATTR_DURATION, 120))
+    if status == "ok":
+        return
+    device = coordinator.devices.get(device_id)
+    raise HomeAssistantError(
+        translation_domain=DOMAIN,
+        translation_key=("ble_keep_connected_cooldown" if status == "cooldown" else "ble_keep_connected_failed"),
+        translation_placeholders={"device": device.name if device is not None else device_id},
+    )
 
 
 @callback

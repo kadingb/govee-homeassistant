@@ -6763,10 +6763,14 @@ class GoveeCoordinator(DataUpdateCoordinator[dict[str, GoveeDeviceState]]):
         return not self._lan_writes_suppressed(device_id)
 
     def _ble_backoff_start(self, device_id: str) -> None:
-        """Back off BLE after a failed write: 300 s, doubling per consecutive failure, cap 3600 s (#246)."""
+        """Back off BLE after a failed write: 30 s, doubling per consecutive failure, cap 3600 s (#246).
+
+        30 s, not 300 s: a BLE-only device (H6604 video mode) has no other route, so one transient
+        failure (a proxy reconnect) used to block every command for five minutes or more.
+        """
         failures = self._ble_connect_failures.get(device_id, 0) + 1
         self._ble_connect_failures[device_id] = failures
-        delay = min(300.0 * 2 ** (failures - 1), 3600.0)
+        delay = min(30.0 * 2 ** (failures - 1), 3600.0)
         self._ble_connect_backoff_until[device_id] = time.monotonic() + delay
         _LOGGER.debug("BLE backed off for %s for %.0f s after %d consecutive failures", device_id, delay, failures)
 

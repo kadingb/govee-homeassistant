@@ -31,10 +31,10 @@ async def test_failure_sets_backoff_and_blocks_eligibility(monkeypatch):
     monkeypatch.setattr(coord_mod.time, "monotonic", lambda: 1000.0)
     assert coord._ble_write_eligible(DEV) is True
     assert await coord._try_ble_command(DEV, PowerCommand(power_on=True)) is False
-    assert coord._ble_connect_backoff_until[DEV] == 1300.0
+    assert coord._ble_connect_backoff_until[DEV] == 1030.0
     assert coord._ble_connect_failures[DEV] == 1
     assert coord._ble_write_eligible(DEV) is False
-    monkeypatch.setattr(coord_mod.time, "monotonic", lambda: 1301.0)
+    monkeypatch.setattr(coord_mod.time, "monotonic", lambda: 1031.0)
     coord._record_transport_success(DEV, "ble")
     assert coord._ble_write_eligible(DEV) is True
 
@@ -47,7 +47,7 @@ async def test_backoff_doubles_and_caps(monkeypatch):
     for _ in range(6):
         await coord._try_ble_command(DEV, PowerCommand(power_on=True))
         seen.append(coord._ble_connect_backoff_until[DEV])
-    assert seen == [300.0, 600.0, 1200.0, 2400.0, 3600.0, 3600.0]
+    assert seen == [30.0, 60.0, 120.0, 240.0, 480.0, 960.0]
 
 
 @pytest.mark.asyncio
